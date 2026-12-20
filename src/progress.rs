@@ -1,12 +1,11 @@
 //! Progression du voyageur : XP, niveaux, rangs, titres d'honneur (Shōgō) et les trois Voies (Zazen, Éveil, Bushidō).
 //! Persistée de manière atomique et fiable dans `progress.json` (dossier de données applicatives).
 
-use crate::kde;
+use crate::platform;
+use crate::tasks::{Consent, Task};
 use crate::zen_ui::ZenPalette;
 use eframe::egui::Color32;
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::path::PathBuf;
 
 /// Les trois Voies de progression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,10 +90,6 @@ pub struct LevelInfo {
 impl LevelInfo {
     pub fn ratio(&self) -> f32 {
         self.into as f32 / self.need.max(1) as f32
-    }
-
-    pub fn percent(&self) -> u32 {
-        (self.ratio() * 100.0).round() as u32
     }
 }
 
@@ -242,21 +237,16 @@ pub const HONOR_TITLES: &[HonorTitle] = &[
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PermissionsConfig {
     /// Autoriser automatiquement les lectures d'infos système (sys, top, net, bat)
     pub auto_allow_system_info: bool,
     /// Autoriser automatiquement les commandes multimédia et audio
     pub auto_allow_media_audio: bool,
-    /// Autoriser automatiquement la gestion des minuteurs et Pomodoros
-    pub auto_allow_timers: bool,
-    /// Autoriser automatiquement la consultation des notes et mémoire
-    pub auto_allow_read_notes_mem: bool,
     /// Autoriser automatiquement la consultation/liste de fichiers
     pub auto_allow_read_files: bool,
     /// Autoriser automatiquement le lancement d'applications / URLs
     pub auto_allow_apps_url: bool,
-    /// Autoriser automatiquement les commandes shell libres (DÉCONSEILLÉ, par défaut false)
-    pub auto_allow_shell: bool,
 }
 
 impl Default for PermissionsConfig {
@@ -264,44 +254,23 @@ impl Default for PermissionsConfig {
         Self {
             auto_allow_system_info: true,
             auto_allow_media_audio: true,
-            auto_allow_timers: true,
-            auto_allow_read_notes_mem: true,
             auto_allow_read_files: false,
             auto_allow_apps_url: false,
-            auto_allow_shell: false,
         }
     }
 }
 
 impl PermissionsConfig {
-    pub fn is_task_auto_approved(&self, task_action: &str) -> bool {
-        let act = task_action.trim().to_lowercase();
-        match act.as_str() {
-            "system_info" | "top_processes" | "network_info" | "battery_info" => {
-                self.auto_allow_system_info
-            }
-            "audio_control" | "media_control" | "screenshot" => self.auto_allow_media_audio,
-            "timer_status" | "set_timer" | "pomodoro" | "cancel_timer" => self.auto_allow_timers,
-            "read_notes" | "recall_memory" => self.auto_allow_read_notes_mem,
-            "list_files" | "find_files" | "read_file" => self.auto_allow_read_files,
-            "open_app" | "open_url" | "kde_action" => self.auto_allow_apps_url,
-            "run_shell" => self.auto_allow_shell,
-            _ => false,
+    /// Une action proposée par le modèle peut-elle partir sans demander ?
+    pub fn allows(&self, task: &Task) -> bool {
+        match task.consent() {
+            Consent::Free => true,
+            Consent::System => self.auto_allow_system_info,
+            Consent::Media => self.auto_allow_media_audio,
+            Consent::Files => self.auto_allow_read_files,
+            Consent::Apps => self.auto_allow_apps_url,
+            Consent::Always => false,
         }
-    }
-
-    pub fn set_zen_balanced(&mut self) {
-        *self = Self::default();
-    }
-
-    pub fn set_strict_all(&mut self) {
-        self.auto_allow_system_info = false;
-        self.auto_allow_media_audio = false;
-        self.auto_allow_timers = false;
-        self.auto_allow_read_notes_mem = false;
-        self.auto_allow_read_files = false;
-        self.auto_allow_apps_url = false;
-        self.auto_allow_shell = false;
     }
 }
 
@@ -356,52 +325,23 @@ pub struct Progress {
     pub permissions: PermissionsConfig,
 }
 
-pub fn progress_file_path() -> PathBuf {
-    kde::app_data_dir().join("progress.json")
-}
-
-fn progress_backup_path() -> PathBuf {
-    kde::app_data_dir().join("progress.backup.json")
-}
+const FILE: &str = "progress.json";
+const BACKUP: &str = "progress.backup.json";
 
 impl Progress {
-    /// Charge la progression depuis `progress.json` (ou `progress.backup.json` en secours).
+    /// Charge la progression, ou sa copie de secours si le fichier est abîmé.
     pub fn load() -> Self {
-        let primary = progress_file_path();
-        let backup = progress_backup_path();
-
-        let mut prog: Self = fs::read_to_string(&primary)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .or_else(|| {
-                fs::read_to_string(&backup)
-                    .ok()
-                    .and_then(|s| serde_json::from_str(&s).ok())
-            })
+        let mut progress: Self = platform::load_json(FILE)
+            .or_else(|| platform::load_json(BACKUP))
             .unwrap_or_default();
-
-        prog.refresh_unlocked_titles();
-        prog
+        progress.refresh_unlocked_titles();
+        progress
     }
 
-    /// Sauvegarde atomique dans `progress.json` + copie de sécurité `progress.backup.json`.
     pub fn save(&mut self) {
         self.refresh_unlocked_titles();
-        let dir = kde::app_data_dir();
-        let _ = fs::create_dir_all(&dir);
-
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let tmp_path = dir.join("progress.json.tmp");
-            let final_path = progress_file_path();
-            let backup_path = progress_backup_path();
-
-            if fs::write(&tmp_path, &json).is_ok() {
-                let _ = fs::rename(&tmp_path, &final_path);
-            } else {
-                let _ = fs::write(&final_path, &json);
-            }
-            let _ = fs::write(&backup_path, &json);
-        }
+        platform::save_json(FILE, self);
+        platform::save_json(BACKUP, self);
     }
 
     pub fn path_xp(&self, path: XpPath) -> u64 {
@@ -516,11 +456,9 @@ impl Progress {
 
     /// Enregistre la visite du jour. Retourne `(xp, série)` si c'est la première visite du jour.
     pub fn register_daily_visit(&mut self) -> Option<(u64, u32)> {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let today = (secs + 3600) / 86400;
+        // Nombre de jours depuis 1970, en heure locale.
+        let epoch = chrono::NaiveDate::default();
+        let today = (chrono::Local::now().date_naive() - epoch).num_days();
         if self.last_visit_day == today {
             return None;
         }
@@ -553,73 +491,51 @@ impl Progress {
         }
     }
 
-    /// Détermine la directive volontaire actuelle du Sensei selon l'Harmonie du Jour et l'équilibre des Voies.
-    pub fn current_sensei_directive(&self) -> (&'static str, &'static str, XpPath) {
-        if self.daily_quizzes == 0 {
-            (
-                "Ordre du Sensei : Affûte ton esprit avec une énigme d'Éveil pour ouvrir ta journée.",
-                "Relever l'Énigme >",
-                XpPath::Eveil,
-            )
-        } else if self.daily_breaths < 3 {
-            (
-                "Ordre du Sensei : Accomplis 3 cycles de souffle Zazen pour apaiser ton esprit.",
-                "Respirer en Zazen >",
-                XpPath::Zazen,
-            )
+    /// Prochain petit geste proposé, avec la voie concernée (`None` : journée accomplie).
+    pub fn next_step(&self) -> Option<(&'static str, XpPath)> {
+        if self.daily_breaths < 3 {
+            Some(("Prends trois respirations guidées.", XpPath::Zazen))
+        } else if self.daily_quizzes == 0 {
+            Some(("Résous une énigme.", XpPath::Eveil))
         } else if self.daily_actions == 0 {
-            (
-                "Ordre du Sensei : Lance un sablier Pomodoro ou un bilan système sur la Voie du Bushidō.",
-                "Passer à l'Action >",
-                XpPath::Bushido,
-            )
+            Some(("Lance une session de concentration.", XpPath::Bushido))
         } else {
-            let z = self.zazen_xp;
-            let e = self.eveil_xp;
-            let b = self.bushido_xp;
-            if e <= z && e <= b {
-                (
-                    "Harmonie du Jour accomplie ! Poursuis ton élévation sur la Voie de l'Éveil.",
-                    "Continuer l'Éveil >",
-                    XpPath::Eveil,
-                )
-            } else if z <= e && z <= b {
-                (
-                    "Harmonie du Jour accomplie ! Approfondis ton souffle dans la Voie du Zazen.",
-                    "Méditer en Zazen >",
-                    XpPath::Zazen,
-                )
-            } else {
-                (
-                    "Harmonie du Jour accomplie ! Forge ta discipline avec un Pomodoro Bushidō.",
-                    "Lancer un Rituel >",
-                    XpPath::Bushido,
-                )
-            }
+            None
         }
     }
+}
 
-    /// Résumé injecté dans la conscience temps réel de Kaze.
-    pub fn summary_for_ai(&self) -> String {
-        let g = self.global_level();
-        let (rank, _) = rank_for(g.level);
-        format!(
-            "Niveau {} (rang {}, titre « {} », {} XP total) | Zazen Nv {} ({} min médités) | Éveil Nv {} ({}/{} bonnes réponses) | Bushidō Nv {} ({} Pomodoros, assiduité {} j) | Harmonie du Jour: Souffles {}/3, Éveil {}/1, Action {}/1",
-            g.level,
-            rank,
-            self.display_title(),
-            self.total_xp(),
-            self.path_level(XpPath::Zazen).level,
-            self.meditation_secs / 60,
-            self.path_level(XpPath::Eveil).level,
-            self.quiz_correct,
-            self.quiz_answered,
-            self.path_level(XpPath::Bushido).level,
-            self.pomodoros_done,
-            self.visit_streak,
-            self.daily_breaths.min(3),
-            self.daily_quizzes.min(1),
-            self.daily_actions.min(1)
-        )
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_save_files_still_load() {
+        let old = r#"{"zazen_xp":120,"visit_streak":3,"permissions":{"auto_allow_system_info":false,
+            "auto_allow_media_audio":true,"auto_allow_timers":true,"auto_allow_read_notes_mem":true,
+            "auto_allow_read_files":false,"auto_allow_apps_url":true,"auto_allow_shell":true}}"#;
+        let p: Progress = serde_json::from_str(old).unwrap();
+        assert_eq!(p.zazen_xp, 120);
+        assert!(!p.permissions.allows(&Task::new("system_status", "")));
+        assert!(p.permissions.allows(&Task::new("open_app", "")));
+        // L'ancienne autorisation automatique du terminal n'est plus honorée.
+        assert!(!p.permissions.allows(&Task::new("run_command", "ls")));
+    }
+
+    #[test]
+    fn one_visit_per_day() {
+        let mut p = Progress {
+            daily_breaths: 9,
+            ..Default::default()
+        };
+        assert!(p.register_daily_visit().is_some());
+        assert_eq!(p.daily_breaths, 0);
+        assert!(p.register_daily_visit().is_none());
+    }
+
+    #[test]
+    fn levels() {
+        let info = level_from_xp(100, 100, 60);
+        assert_eq!((info.level, info.into, info.need), (2, 0, 160));
     }
 }

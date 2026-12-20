@@ -14,28 +14,6 @@ pub enum PetMood {
 }
 
 impl PetMood {
-    pub fn from_str(s: &str) -> Self {
-        match s.trim().to_lowercase().as_str() {
-            "run" | "walk" => Self::Run,
-            "jump" | "happy" => Self::Jump,
-            "attack" | "slash" | "action" => Self::Attack,
-            "swim" | "think" | "thinking" => Self::Swim,
-            "special" | "x" | "magic" | "pose" => Self::Special,
-            _ => Self::Idle,
-        }
-    }
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Idle => "Sérénité",
-            Self::Run => "Exploration",
-            Self::Jump => "Joie",
-            Self::Attack => "Action",
-            Self::Swim => "Méditation",
-            Self::Special => "Salut Zen",
-        }
-    }
-
     pub fn frame_duration(&self) -> Duration {
         match self {
             Self::Idle => Duration::from_millis(200),
@@ -219,17 +197,14 @@ impl SpriteAnimator {
     }
 }
 
-/// Charge l'arrière-plan Pixel-Art du Dojo (`assets/background_dojo.jpeg`) pour le mode Fenêtre d'Éveil / Centre de Contrôle.
+/// Charge le décor du dojo, réduit à une taille raisonnable pour la carte graphique.
 pub fn load_dojo_background(ctx: &Context) -> TextureHandle {
-    let bytes = include_bytes!("../assets/background_dojo.jpeg");
-    if let Ok(img) = image::load_from_memory(bytes) {
-        let scaled = img.resize_exact(1376, 768, image::imageops::FilterType::Nearest);
-        let rgba = scaled.to_rgba8();
-        let size = [rgba.width() as usize, rgba.height() as usize];
-        let pixels = rgba.as_flat_samples();
-        let ci = ColorImage::from_rgba_unmultiplied(size, pixels.as_slice());
-        return ctx.load_texture("dojo_background", ci, TextureOptions::NEAREST);
-    }
-    let fallback = ColorImage::new([16, 16], egui::Color32::from_rgb(28, 24, 22));
-    ctx.load_texture("dojo_background_fallback", fallback, TextureOptions::NEAREST)
+    let img = image::load_from_memory(include_bytes!("../assets/background_dojo.jpeg"))
+        .expect("décor embarqué valide")
+        .resize_exact(1376, 768, image::imageops::FilterType::Nearest);
+    ctx.load_texture(
+        "dojo_background",
+        SpriteAnimator::dynamic_to_color_image(&img),
+        TextureOptions::NEAREST,
+    )
 }

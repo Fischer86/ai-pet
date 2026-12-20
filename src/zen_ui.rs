@@ -43,55 +43,42 @@ impl ZenPalette {
     }
 }
 
-/// Charge la police Pixel-Art embarquée (`PixelifySans.ttf`) ainsi qu'une police
-/// système de secours pour les symboles Unicode / emojis (afin d'éviter tout carré `□`).
-pub fn install_pixel_fonts(ctx: &Context) {
+/// Installe la police pixel (ou la police classique d'egui si `readable`), avec des
+/// polices système en secours pour les symboles absents.
+pub fn install_fonts(ctx: &Context, readable: bool) {
     let mut fonts = FontDefinitions::default();
-    let font_bytes = include_bytes!("../assets/fonts/PixelifySans.ttf");
-
-    fonts.font_data.insert(
-        "pixelify".to_owned(),
-        Arc::new(FontData::from_static(font_bytes)),
-    );
-
-    if let Some(prop) = fonts.families.get_mut(&FontFamily::Proportional) {
-        prop.insert(0, "pixelify".to_owned());
-    }
-    if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
-        mono.insert(0, "pixelify".to_owned());
-    }
-
-    // Polices système de secours multi-plateformes (Linux, macOS, Windows) pour les symboles Unicode
-    let fallback_paths = [
-        // Linux
-        "/usr/share/fonts/gdouros-symbola/Symbola.ttf",
-        "/usr/share/fonts/google-noto/NotoSansSymbols2-Regular.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        // macOS
-        "/System/Library/Fonts/Apple Symbols.ttf",
-        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-        "/Library/Fonts/Arial Unicode.ttf",
-        // Windows
-        "C:\\Windows\\Fonts\\seguisym.ttf",
-        "C:\\Windows\\Fonts\\segoeui.ttf",
-        "C:\\Windows\\Fonts\\arial.ttf",
-    ];
-    for (idx, path) in fallback_paths.iter().enumerate() {
-        if let Ok(bytes) = std::fs::read(path) {
-            let name = format!("sys_sym_{}", idx);
-            fonts
-                .font_data
-                .insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
-            if let Some(prop) = fonts.families.get_mut(&FontFamily::Proportional) {
-                prop.push(name.clone());
-            }
-            if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
-                mono.push(name);
-            }
+    if !readable {
+        fonts.font_data.insert(
+            "pixelify".into(),
+            Arc::new(FontData::from_static(include_bytes!(
+                "../assets/fonts/PixelifySans.ttf"
+            ))),
+        );
+        if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
+            list.insert(0, "pixelify".into());
         }
     }
-
+    let system_fonts = [
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/System/Library/Fonts/Apple Symbols.ttf",
+        "C:\\Windows\\Fonts\\segoeui.ttf",
+        "C:\\Windows\\Fonts\\seguisym.ttf",
+        "/usr/share/fonts/google-noto/NotoSansSymbols2-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+    ];
+    let loaded = system_fonts.iter().filter_map(|p| std::fs::read(p).ok()).take(2);
+    for (i, bytes) in loaded.enumerate() {
+        let name = format!("system_{i}");
+        fonts
+            .font_data
+            .insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
+        for list in fonts.families.values_mut() {
+            list.push(name.clone());
+        }
+    }
     ctx.set_fonts(fonts);
 }
 
@@ -308,7 +295,8 @@ pub enum BtnKind {
     Danger,
 }
 
-pub fn zen_button(ui: &mut Ui, text: &str, kind: BtnKind, size: Vec2) -> Response {
+/// Bouton qui s'élargit toujours assez pour son texte.
+pub fn zen_button(ui: &mut Ui, text: &str, kind: BtnKind, min_width: f32) -> Response {
     let (fill, fg, stroke_col, stroke_w) = match kind {
         BtnKind::Primary => (
             ZenPalette::VERMILION,
@@ -342,55 +330,20 @@ pub fn zen_button(ui: &mut Ui, text: &str, kind: BtnKind, size: Vec2) -> Respons
             1.0_f32,
         ),
     };
-    let prev_pad = ui.spacing().button_padding;
-    ui.spacing_mut().button_padding = Vec2::new(5.0, 2.0);
-    let resp = ui.add_sized(
-        size,
-        egui::Button::new(RichText::new(text).size(11.5).color(fg))
-            .fill(fill)
-            .stroke(Stroke::new(stroke_w, stroke_col))
-            .corner_radius(CornerRadius::ZERO)
-            .truncate(),
-    );
-    ui.spacing_mut().button_padding = prev_pad;
-    resp
-}
-
-/// Ligne d'en-tête responsive à 2 colonnes (gauche étirable + droite largeur fixe)
-/// garantissant mathématiquement zéro collision entre le texte de gauche et les boutons de droite.
-pub fn split_header_row(
-    ui: &mut Ui,
-    height: f32,
-    right_width: f32,
-    left_fn: impl FnOnce(&mut Ui),
-    right_fn: impl FnOnce(&mut Ui),
-) {
-    let avail_w = ui.available_width().max(120.0);
-    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, height), egui::Sense::hover());
-    let right_w = right_width.min(avail_w * 0.65);
-    let left_w = (avail_w - right_w - 8.0).max(40.0);
-
-    let left_rect = Rect::from_min_size(row_rect.min, Vec2::new(left_w, height));
-    let right_rect = Rect::from_min_size(
-        Pos2::new(row_rect.max.x - right_w, row_rect.min.y),
-        Vec2::new(right_w, height),
-    );
-
-    let mut left_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(left_rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    left_ui.set_clip_rect(left_rect);
-    left_fn(&mut left_ui);
-
-    let mut right_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(right_rect)
-            .layout(egui::Layout::right_to_left(egui::Align::Center)),
-    );
-    right_ui.set_clip_rect(right_rect);
-    right_fn(&mut right_ui);
+    // Pas de `ui.scope` ici : il empêcherait le retour à la ligne dans `horizontal_wrapped`.
+    let padding = std::mem::replace(&mut ui.spacing_mut().button_padding, Vec2::new(9.0, 3.0));
+    let response = ui
+        .add(
+            egui::Button::new(RichText::new(text).size(14.0).color(fg))
+                .fill(fill)
+                .stroke(Stroke::new(stroke_w, stroke_col))
+                .corner_radius(CornerRadius::ZERO)
+                .wrap_mode(egui::TextWrapMode::Extend)
+                .min_size(Vec2::new(min_width, 26.0)),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.spacing_mut().button_padding = padding;
+    response
 }
 
 /// Carte Pixel-Art à hauteur dynamique (s'adapte toujours au contenu sans jamais couper le texte en bas).
@@ -514,7 +467,7 @@ pub fn zen_quiz_option_card(
         badge_rect.center(),
         Align2::CENTER_CENTER,
         prefix,
-        FontId::new(12.0, FontFamily::Proportional),
+        FontId::new(14.0, FontFamily::Proportional),
         badge_fg,
     );
 
@@ -530,35 +483,11 @@ pub fn zen_quiz_option_card(
     );
     child_ui.set_clip_rect(text_rect);
     child_ui.add(
-        egui::Label::new(RichText::new(text).size(12.0).color(fg))
+        egui::Label::new(RichText::new(text).size(14.0).color(fg))
             .wrap(),
     );
 
     resp
-}
-
-/// Dessine un encart de saisie sur parchemin Washi (lisible, doux, sans boîte noire).
-pub fn draw_washi_input_box(painter: &Painter, rect: Rect, focused: bool) {
-    let x = rect.min.x.round();
-    let y = rect.min.y.round();
-    let w = rect.width().round();
-    let h = rect.height().round();
-
-    let bg = Color32::from_rgb(235, 225, 200);
-    let border = if focused {
-        ZenPalette::VERMILION
-    } else {
-        ZenPalette::SUMI_MUTED
-    };
-
-    fill_px(painter, x + 2.0, y, w - 4.0, h, bg);
-    fill_px(painter, x, y + 2.0, w, h - 4.0, bg);
-
-    // Bordure pixel fine
-    fill_px(painter, x + 2.0, y, w - 4.0, 1.0, border);
-    fill_px(painter, x + 2.0, y + h - 1.0, w - 4.0, 1.0, border);
-    fill_px(painter, x, y + 2.0, 1.0, h - 4.0, border);
-    fill_px(painter, x + w - 1.0, y + 2.0, 1.0, h - 4.0, border);
 }
 
 /// Dessine un îlot flottant en Pixel-Art sous les pieds de Kaze :
@@ -704,12 +633,11 @@ impl BreathPhase {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn instruction(&self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         match self {
-            Self::Inhale => "🌬️ Inspirez lentement par le nez…",
-            Self::Hold => "✨ Retenez votre souffle en paix…",
-            Self::Exhale => "🍃 Expirez doucement et relâchez…",
+            Self::Inhale => "Inspire",
+            Self::Hold => "Retiens",
+            Self::Exhale => "Expire",
         }
     }
 
@@ -870,21 +798,6 @@ pub fn draw_dojo_background_cover(painter: &Painter, rect: Rect, tex_id: egui::T
     };
 
     painter.image(tex_id, rect, uv, Color32::WHITE);
-
-    // Cadre extérieur en bois laqué & filet doré
-    let x = rect.min.x;
-    let y = rect.min.y;
-    let w = rect.width();
-    let h = rect.height();
-    fill_px(painter, x, y, w, 3.0, ZenPalette::SUMI_INK);
-    fill_px(painter, x, y + h - 3.0, w, 3.0, ZenPalette::SUMI_INK);
-    fill_px(painter, x, y, 3.0, h, ZenPalette::SUMI_INK);
-    fill_px(painter, x + w - 3.0, y, 3.0, h, ZenPalette::SUMI_INK);
-
-    fill_px(painter, x + 3.0, y + 3.0, w - 6.0, 1.0, ZenPalette::GOLD_LEAF);
-    fill_px(painter, x + 3.0, y + h - 4.0, w - 6.0, 1.0, ZenPalette::GOLD_LEAF);
-    fill_px(painter, x + 3.0, y + 3.0, 1.0, h - 6.0, ZenPalette::GOLD_LEAF);
-    fill_px(painter, x + w - 4.0, y + 3.0, 1.0, h - 6.0, ZenPalette::GOLD_LEAF);
 }
 
 /// Dessine l'ombre portée en pixel-art sous les sandales de Kaze lorsqu'il se tient sur le tatami du Dojo.
@@ -897,24 +810,4 @@ pub fn draw_tatami_shadow(painter: &Painter, feet_center: Pos2, width: f32) {
     let sh2 = Color32::from_rgba_unmultiplied(12, 15, 10, 165);
     fill_px(painter, cx - w1 * 0.5, cy - 3.0, w1, 6.0, sh1);
     fill_px(painter, cx - w2 * 0.5, cy - 6.0, w2, 12.0, sh2);
-}
-
-/// Dessine la poignée de redimensionnement en pixel-art dans l'angle inférieur droit de la fenêtre du Dojo.
-pub fn draw_resize_grip(painter: &Painter, bottom_right: Pos2, hovered: bool) {
-    let col = if hovered {
-        ZenPalette::GOLD_LEAF
-    } else {
-        Color32::from_rgba_unmultiplied(214, 166, 68, 175)
-    };
-    let bx = bottom_right.x.round() - 6.0;
-    let by = bottom_right.y.round() - 6.0;
-    for step in 0..4 {
-        let offset = step as f32 * 4.0;
-        fill_px(painter, bx - offset, by, 3.0, 3.0, ZenPalette::SUMI_INK);
-        fill_px(painter, bx - offset - 1.0, by - 1.0, 2.0, 2.0, col);
-        if step > 0 {
-            fill_px(painter, bx, by - offset, 3.0, 3.0, ZenPalette::SUMI_INK);
-            fill_px(painter, bx - 1.0, by - offset - 1.0, 2.0, 2.0, col);
-        }
-    }
 }

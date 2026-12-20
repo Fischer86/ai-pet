@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Kaze
+Comment=Compagnon de bureau samouraï
+Exec=@BIN@
+Icon=ai-pet
+Terminal=false
+Categories=Utility;
+StartupWMClass=ai-pet

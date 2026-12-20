@@ -1,0 +1,92 @@
+# À chaque push : lint, tests et paquets pour les trois systèmes.
+# Sur un tag v* : publication de la version.
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04 : glibc assez ancienne pour la plupart des distributions.
+          - { os: ubuntu-22.04, asset: kaze-linux-x86_64.tar.gz }
+          - { os: macos-latest, asset: kaze-macos-universal.zip }
+          - { os: windows-latest, asset: kaze-windows-x86_64.zip }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable && rustup component add clippy
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Paquet Linux
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release --locked
+          mkdir dist
+          cp target/release/ai-pet assets/icon.png packaging/linux/ai-pet.desktop dist/
+          tar -czf ${{ matrix.asset }} -C dist .
+      - name: Paquet macOS
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+          lipo -create -output ai-pet target/{aarch64,x86_64}-apple-darwin/release/ai-pet
+          mkdir dist
+          bash packaging/macos/bundle.sh ai-pet dist
+          codesign --verify --deep --strict dist/Kaze.app
+          plutil -lint dist/Kaze.app/Contents/Info.plist
+          ditto -c -k --keepParent dist/Kaze.app ${{ matrix.asset }}
+      - name: Démarrage de l'app macOS
+        if: runner.os == 'macOS'
+        run: |
+          dist/Kaze.app/Contents/MacOS/ai-pet --version
+          dist/Kaze.app/Contents/MacOS/ai-pet --open accueil > run.log 2>&1 & pid=$!
+          sleep 12
+          screencapture -x ecran.png || true
+          cat run.log
+          kill -0 $pid
+          kill $pid
+      - name: Paquet Windows
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --release --locked
+          7z a ${{ matrix.asset }} ./target/release/ai-pet.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: |
+            ${{ matrix.asset }}
+            ecran.png
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: in
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir out && find in -name 'kaze-*' -type f -exec cp {} out/ \;
+          cd out && sha256sum kaze-* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Kaze $GITHUB_REF_NAME" --generate-notes ./*
